@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ABISMO - Cave Survival</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+canvas{display:block;image-rendering:pixelated}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+// ─── CONSTANTS ───────────────────────────────────────────────────────────────
+const TS = 30; // tile size px
+const WW = 90; // world width tiles
+const WH = 180; // world height tiles
+
+const T = {AIR:0,DIRT:1,STONE:2,IRON:3,GOLD:4,DIAMOND:5,BEDROCK:6,LAVA:7,OBSIDIAN:8};
+
+const TCOLOR = {
+  1:['#6B4F12','#8B6914'],
+  2:['#555','#6A6A6A'],
+  3:['#7A3030','#A04545'],
+  4:['#9A8000','#D4B800'],
+  5:['#006868','#00AAAA'],
+  6:['#1A1A1A','#252525'],
+  7:['#DD2200','#FF4400'],
+  8:['#1A0030','#2A0050'],
+};
+const THP  = {1:3,2:8,3:12,4:14,5:22,6:Infinity,7:Infinity,8:30};
+const TDROP= {3:'iron',4:'gold',5:'diamond'};
+
+// ─── CANVAS ──────────────────────────────────────────────────────────────────
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+let W=0,H=0;
+function resize(){W=cv.width=window.innerWidth;H=cv.height=window.innerHeight;setupBtns()}
+window.addEventListener('resize',resize);
+
+// ─── WORLD ───────────────────────────────────────────────────────────────────
+let world=[],wVar=[];
+function gt(x,y){
+  if(x<0||x>=WW||y<0||y>=WH)return T.BEDROCK;
+  return world[y][x];
+}
+function st(x,y,v){if(x>=0&&x<WW&&y>=0&&y<WH)world[y][x]=v;}
+function solid(x,y){let t=gt(x,y);return t!==T.AIR&&t!==T.LAVA;}
+function noFall(x,y){return gt(x,y)!==T.AIR;}
+
+function genWorld(){
+  world=[];wVar=[];
+  for(let y=0;y<WH;y++){world[y]=[];wVar[y]=[];
+    for(let x=0;x<WW;x++){
+      wVar[y][x]=Math.random()<.5?0:1;
+      let t=T.AIR;
+      if(y>=WH-2)t=T.BEDROCK;
+      else if(y>=WH-15){t=T.STONE;if(Math.random()<.04)t=T.DIAMOND;if(Math.random()<.02)t=T.OBSIDIAN;}
+      else if(y>=WH-60){t=Math.random()<.88?T.STONE:T.AIR;
+        if(t===T.STONE){let r=Math.random();if(r<.05)t=T.IRON;else if(r<.09)t=T.GOLD;else if(r<.12)t=T.DIAMOND;}
+        if(t===T.AIR&&y>WH-30&&Math.random()<.02)t=T.LAVA;}
+      else if(y>=50){t=Math.random()<.84?T.STONE:T.AIR;
+        if(t===T.STONE){let r=Math.random();if(r<.07)t=T.IRON;else if(r<.1)t=T.GOLD;}}
+      else if(y>=20){t=Math.random()<.75?T.STONE:T.AIR;
+        if(t===T.STONE&&Math.random()<.06)t=T.IRON;}
+      else if(y>=8){t=Math.random()<.65?T.DIRT:T.AIR;}
+      else if(y>=4){t=Math.random()<.3?T.DIRT:T.AIR;}
+      world[y][x]=t;
+    }
+  }
+  // Smooth passes
+  for(let i=0;i<4;i++)smoothWorld();
+  // Clear spawn corridor
+  let sx=Math.floor(WW/2);
+  for(let y=1;y<12;y++)for(let x=sx-3;x<=sx+3;x++){if(x>=0&&x<WW)world[y][x]=T.AIR;}
+  for(let x=sx-4;x<=sx+4;x++){if(x>=0&&x<WW)world[12][x]=T.DIRT;}
+  // Punch cave paths every 30 tiles deep
+  for(let depth=20;depth<WH-10;depth+=25)punchCave(depth);
+}
+
+function smoothWorld(){
+  let nw=world.map(r=>[...r]);
+  for(let y=2;y<WH-2;y++){
+    for(let x=1;x<WW-1;x++){
+      if(world[y][x]===T.BEDROCK)continue;
+      let walls=0;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(world[y+dy][x+dx]!==T.AIR)walls++;
+      if(walls<3)nw[y][x]=T.AIR; // open up caves
+    }
+  }
+  world=nw;
+}
+
+function punchCave(depth){
+  let x=Math.floor(WW/2)+(Math.random()-.5)*WW*.6;
+  x=Math.max(5,Math.min(WW-5,Math.floor(x)));
+  let r=4+Math.floor(Math.random()*4);
+  for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+    if(dx*dx+dy*dy<=r*r){let tx=x+dx,ty=depth+dy;
+    if(tx>0&&tx<WW-1&&ty>5&&ty<WH-2&&world[ty][tx]!==T.BEDROCK&&world[ty][tx]!==T.LAVA)world[ty][tx]=T.AIR;}
+  }
+  // Drop a vertical shaft
+  let steps=20+Math.floor(Math.random()*15);
+  let cx2=x,cy=depth+r;
+  for(let i=0;i<steps;i++){
+    cx2+=Math.round((Math.random()-.5)*2);
+    cx2=Math.max(3,Math.min(WW-3,cx2));
+    cy++;
+    if(cy>=WH-3)break;
+    for(let dx=-2;dx<=2;dx++)if(world[cy][cx2+dx]!==T.BEDROCK)world[cy][cx2+dx]=T.AIR;
+  }
+}
+
+// tile damage map
+let tileHP={};
+
+// ─── CAMERA ──────────────────────────────────────────────────────────────────
+let cam={x:0,y:0,sx:0,sy:0,st:0,si:0};
+function shake(i,t){cam.st=t;cam.si=i;}
+function updateCam(p){
+  let tx=p.x+p.w/2-W/2,ty=p.y+p.h/2-H*.4;
+  cam.x+=(tx-cam.x)*.1;cam.y+=(ty-cam.y)*.1;
+  cam.x=Math.max(0,Math.min(WW*TS-W,cam.x));
+  cam.y=Math.max(0,Math.min(WH*TS-H,cam.y));
+  if(cam.st>0){cam.sx=(Math.random()-.5)*cam.si;cam.sy=(Math.random()-.5)*cam.si;cam.st--;}
+  else{cam.sx=0;cam.sy=0;}
+}
+
+// ─── PLAYER ──────────────────────────────────────────────────────────────────
+let P={};
+const PSPD=3.8,PJMP=-10,GRAV=.42,MAXFALL=18;
+function initPlayer(){
+  P={
+    x:WW/2*TS-TS*.4,y:2*TS,w:TS*.75,h:TS*1.55,
+    vx:0,vy:0,hp:100,maxHp:100,onGround:false,jumps:2,
+    atk:false,atkT:0,atkCD:0,face:1,
+    mT:null,mTick:0,
+    inv:0,dFlash:0,
+    iron:0,gold:0,diamond:0,score:0,
+    pickLv:1,swdLv:1,
+    depth:0,
+  };
+}
+
+function updatePlayer(){
+  if(gs!=='play')return;
+  let mx=0;
+  if(K.left){mx=-1;P.face=-1;}
+  if(K.right){mx=1;P.face=1;}
+  P.vx=mx*PSPD;
+  P.vy=Math.min(P.vy+GRAV,MAXFALL);
+
+  if(K.jmpP&&P.jumps>0){
+    P.vy=PJMP*(P.jumps===2?1:.82);
+    P.jumps--;P.onGround=false;K.jmpP=false;
+    spawnPart(P.x+P.w/2,P.y+P.h,'#AADDFF',4);
+  }
+  resolveCollP();
+
+  if(P.atkCD>0)P.atkCD--;
+  if(P.atkT>0){P.atk=true;P.atkT--;}else P.atk=false;
+  if(K.atk&&P.atkCD===0)doAttack();
+
+  if(K.mine&&P.mT)doMine();else P.mTick=0;
+
+  if(P.inv>0)P.inv--;
+  if(P.dFlash>0)P.dFlash--;
+
+  P.depth=Math.max(P.depth,Math.floor(P.y/TS));
+  P.score=P.depth*10+P.iron*5+P.gold*15+P.diamond*50;
+
+  // Lava damage
+  let tx=Math.floor((P.x+P.w/2)/TS),ty=Math.floor((P.y+P.h*.8)/TS);
+  if(gt(tx,ty)===T.LAVA)dmgPlayer(3);
+
+  if(P.hp<=0)gs='over';
+}
+
+function resolveCollP(){
+  P.x+=P.vx;
+  let x1=Math.floor(P.x/TS),x2=Math.floor((P.x+P.w-1)/TS);
+  let y1=Math.floor(P.y/TS),y2=Math.floor((P.y+P.h-1)/TS);
+  for(let ty=y1;ty<=y2;ty++)for(let tx=x1;tx<=x2;tx++){
+    if(solid(tx,ty)){
+      if(P.vx>0)P.x=tx*TS-P.w;
+      else if(P.vx<0)P.x=(tx+1)*TS;
+      P.vx=0;
+    }
+  }
+  P.onGround=false;
+  P.y+=P.vy;
+  x1=Math.floor(P.x/TS);x2=Math.floor((P.x+P.w-1)/TS);
+  y1=Math.floor(P.y/TS);y2=Math.floor((P.y+P.h-1)/TS);
+  for(let ty=y1;ty<=y2;ty++)for(let tx=x1;tx<=x2;tx++){
+    if(solid(tx,ty)){
+      if(P.vy>0){P.y=ty*TS-P.h;P.onGround=true;P.jumps=2;}
+      else if(P.vy<0)P.y=(ty+1)*TS;
+      P.vy=0;
+    }
+  }
+}
+
+function doAttack(){
+  let dmg=[0,15,28,50,90][P.swdLv];
+  P.atkT=14;P.atkCD=22;P.atk=true;
+  let reach=TS*2.8;
+  let ax=P.face===1?P.x+P.w:P.x-reach,ay=P.y-P.h*.1,aw=reach,ah=P.h*1.2;
+  let hit=false;
+  enemies.forEach(e=>{
+    if(overlap(ax,ay,aw,ah,e.x,e.y,e.w,e.h)){dmgEnemy(e,dmg);hit=true;}
+  });
+  if(hit)shake(5,7);
+  // Play attack sound
+  playSound('atk');
+}
+
+function doMine(){
+  if(!P.mT)return;
+  let{tx,ty}=P.mT,tile=gt(tx,ty);
+  if(tile===T.AIR||tile===T.BEDROCK||tile===T.LAVA){P.mT=null;return;}
+  let spd=[0,5,3,2,1][P.pickLv];
+  P.mTick++;
+  if(P.mTick%spd===0){
+    let key=`${tx},${ty}`;
+    if(tileHP[key]===undefined)tileHP[key]=THP[tile]||3;
+    tileHP[key]--;
+    spawnPart(tx*TS+TS/2,ty*TS+TS/2,TCOLOR[tile][1]||'#888',3);
+    playSound('mine');
+    if(tileHP[key]<=0){
+      delete tileHP[key];
+      let drop=TDROP[tile];
+      if(drop){P[drop]++;spawnFloat(tx*TS,ty*TS-5,'+1 '+drop.toUpperCase(),'#FFD700');}
+      st(tx,ty,T.AIR);P.mT=null;
+      autoCraft();
+    }
+  }
+}
+
+function autoCraft(){
+  // Pickaxe upgrades
+  if(P.iron>=8&&P.pickLv<2){P.pickLv=2;spawnFloat(P.x,P.y-40,'¡PICO HIERRO!','#C0C0C0');}
+  if(P.gold>=6&&P.pickLv<3){P.pickLv=3;spawnFloat(P.x,P.y-40,'¡PICO ORO!','#FFD700');}
+  if(P.diamond>=5&&P.pickLv<4){P.pickLv=4;spawnFloat(P.x,P.y-40,'¡PICO DIAMANTE!','#00FFFF');}
+  // Sword upgrades
+  if(P.iron>=6&&P.swdLv<2){P.swdLv=2;spawnFloat(P.x,P.y-55,'¡ESPADA HIERRO!','#C0C0C0');}
+  if(P.gold>=5&&P.swdLv<3){P.swdLv=3;spawnFloat(P.x,P.y-55,'¡ESPADA ORO!','#FFD700');}
+  if(P.diamond>=4&&P.swdLv<4){P.swdLv=4;spawnFloat(P.x,P.y-55,'¡ESPADA DIAMANTE!','#00FFFF');}
+}
+
+// ─── ENEMIES ─────────────────────────────────────────────────────────────────
+let enemies=[];
+let spawnT=0,bossDone=false;
+const ETYPES={
+  slime:{hp:25,w:.85,h:.75,dmg:10,spd:2.2,col:'#33EE33',label:'S'},
+  bat:  {hp:18,w:.7, h:.6, dmg:8, spd:2.8,col:'#9933DD',label:'B',fly:true},
+  zombie:{hp:50,w:.85,h:1.5,dmg:18,spd:1.4,col:'#226622',label:'Z'},
+  skel: {hp:40,w:.75,h:1.5,dmg:22,spd:1.9,col:'#DDDDAA',label:'K'},
+  spider:{hp:35,w:1, h:.7, dmg:14,spd:2.5,col:'#883300',label:'P'},
+  boss: {hp:500,w:2.2,h:2.2,dmg:35,spd:2.5,col:'#CC0000',label:'!!'},
+};
+
+function spawnEnemy(x,y,type){
+  let d=ETYPES[type];
+  enemies.push({
+    x,y,type,
+    hp:d.hp,maxHp:d.hp,
+    w:TS*d.w,h:TS*d.h,
+    vx:0,vy:0,
+    dmg:d.dmg,spd:d.spd,
+    col:d.col,label:d.label,
+    fly:!!d.fly,
+    ground:false,
+    flash:0,timer:0,
+  });
+}
+
+function updateEnemies(){
+  if(gs!=='play')return;
+  spawnT--;
+  if(spawnT<=0){spawnT=Math.max(40,120-Math.floor(gt2/500));trySpawn();}
+  if(!bossDone&&P.depth>100){bossDone=true;
+    spawnEnemy(P.x+(Math.random()<.5?-W*.6:W*.6),P.y,'boss');
+    spawnFloat(W/2-cam.x,P.y-40,'¡¡JEFE FINAL!!','#FF0000');
+  }
+  enemies=enemies.filter(e=>e.hp>0);
+  enemies.forEach(e=>updateEnemy(e));
+}
+
+function trySpawn(){
+  let depth=Math.floor(P.y/TS);
+  for(let i=0;i<8;i++){
+    let side=Math.random()<.5?-1:1;
+    let ex=P.x+side*(W*.55+Math.random()*W*.4);
+    let ey=P.y+(Math.random()-.5)*H*.5;
+    let tx=Math.floor(ex/TS),ty=Math.floor(ey/TS);
+    if(tx<1||tx>=WW-1||ty<1||ty>=WH-1)continue;
+    if(gt(tx,ty)!==T.AIR)continue;
+
+    let type='slime';
+    let r=Math.random();
+    if(depth>90)      type=r<.15?'slime':r<.35?'bat':r<.55?'zombie':r<.75?'skel':'spider';
+    else if(depth>60) type=r<.2?'slime':r<.45?'bat':r<.7?'zombie':'skel';
+    else if(depth>30) type=r<.3?'slime':r<.65?'bat':'zombie';
+    else if(depth>10) type=r<.6?'slime':'bat';
+    spawnEnemy(ex,ey,type);return;
+  }
+}
+
+function updateEnemy(e){
+  if(e.flash>0)e.flash--;
+  e.timer++;
+  let dx=(P.x+P.w/2)-(e.x+e.w/2),dy=(P.y+P.h/2)-(e.y+e.h/2);
+  let dist=Math.sqrt(dx*dx+dy*dy);
+
+  switch(e.type){
+    case'slime':  upSlime(e,dx,dy,dist);break;
+    case'bat':    upBat(e,dx,dy,dist);break;
+    case'zombie':
+    case'skel':   upWalker(e,dx,dy,dist);break;
+    case'spider': upSpider(e,dx,dy,dist);break;
+    case'boss':   upBoss(e,dx,dy,dist);break;
+  }
+
+  if(!e.fly){e.vy=Math.min(e.vy+GRAV,MAXFALL);}
+  e.x+=e.vx;resolveEX(e);
+  e.y+=e.vy;resolveEY(e);
+
+  if(overlap(e.x,e.y,e.w,e.h,P.x,P.y,P.w,P.h))dmgPlayer(e.dmg);
+  if(Math.abs(dx)>W*2.5||Math.abs(dy)>H*2.5)e.hp=-1;
+}
+
+function upSlime(e,dx,dy,d){
+  if(d>W*1.2)return;
+  e.vx*=.9;
+  if(e.timer%55===0&&e.ground){e.vx=(dx>0?1:-1)*3;e.vy=-8;}
+}
+function upBat(e,dx,dy,d){
+  if(d>W*1.5)return;
+  let n=d||1;
+  e.vx+=(dx/n)*.2;e.vy+=(dy/n)*.2;
+  let s=Math.sqrt(e.vx*e.vx+e.vy*e.vy);
+  if(s>e.spd){e.vx=e.vx/s*e.spd;e.vy=e.vy/s*e.spd;}
+  e.vx*=.88;e.vy*=.88;
+}
+function upWalker(e,dx,dy,d){
+  if(d>W*1.2)return;
+  e.vx=(dx>0?1:-1)*e.spd;
+  let fx=Math.floor((e.x+(dx>0?e.w+2:-2))/TS),fy=Math.floor((e.y+e.h-2)/TS);
+  if(solid(fx,fy-1)&&e.ground)e.vy=-9;
+  if(e.type==='skel'&&e.timer%130===0&&d<320&&e.ground){
+    // skeleton leap
+    e.vx=(dx>0?1:-1)*10;e.vy=-7;
+  }
+}
+function upSpider(e,dx,dy,d){
+  if(d>W)return;
+  // Wall-crawling: ignore gravity a bit
+  e.vx=(dx>0?1:-1)*e.spd;
+  e.vy*=.7;
+  if(e.timer%80===0)e.vy=(dy>0?1:-1)*6; // lunge vertically
+}
+function upBoss(e,dx,dy,d){
+  let ph=e.hp<e.maxHp/2?2:1;
+  e.vx=(dx>0?1:-1)*e.spd*(ph===2?1.5:1);
+  if(e.timer%(ph===2?50:80)===0&&e.ground)e.vy=-12;
+  if(e.timer%180===90){e.vx=(dx>0?1:-1)*15;shake(10,18);spawnPart(e.x+e.w/2,e.y+e.h/2,'#FF4400',12);}
+  if(ph===2&&e.timer%120===0)spawnEnemy(e.x+(Math.random()-.5)*200,e.y,'bat');
+}
+
+function resolveEX(e){
+  let x1=Math.floor(e.x/TS),x2=Math.floor((e.x+e.w-1)/TS);
+  let y1=Math.floor(e.y/TS),y2=Math.floor((e.y+e.h-1)/TS);
+  for(let ty=y1;ty<=y2;ty++)for(let tx=x1;tx<=x2;tx++){
+    if(solid(tx,ty)){if(e.vx>0)e.x=tx*TS-e.w;else e.x=(tx+1)*TS;e.vx=0;}
+  }
+}
+function resolveEY(e){
+  e.ground=false;
+  let x1=Math.floor(e.x/TS),x2=Math.floor((e.x+e.w-1)/TS);
+  let y1=Math.floor(e.y/TS),y2=Math.floor((e.y+e.h-1)/TS);
+  for(let ty=y1;ty<=y2;ty++)for(let tx=x1;tx<=x2;tx++){
+    if(solid(tx,ty)){
+      if(e.vy>0){e.y=ty*TS-e.h;e.ground=true;}
+      else e.y=(ty+1)*TS;
+      e.vy=0;
+    }
+  }
+}
+
+function dmgEnemy(e,dmg){
+  e.hp-=dmg;e.flash=12;
+  spawnPart(e.x+e.w/2,e.y+e.h/2,'#FF2222',6);
+  if(e.hp<=0){
+    let bonus=Math.floor(e.maxHp/4);
+    P.score+=bonus;
+    spawnFloat(e.x,e.y-5,'+'+bonus,'#FFFF00');
+    // Boss drop
+    if(e.type==='boss'){P.diamond+=5;spawnFloat(e.x,e.y-25,'¡VICTORIA! +5 DIA','#00FFFF');}
+    playSound('kill');
+  }
+}
+function dmgPlayer(dmg){
+  if(P.inv>0)return;
+  P.hp=Math.max(0,P.hp-dmg);P.inv=45;P.dFlash=20;
+  shake(7,12);
+  spawnPart(P.x+P.w/2,P.y+P.h/2,'#FF0000',8);
+  playSound('hurt');
+}
+
+// ─── PARTICLES ───────────────────────────────────────────────────────────────
+let parts=[],floats=[];
+function spawnPart(x,y,col,n){
+  for(let i=0;i<n;i++)parts.push({x,y,vx:(Math.random()-.5)*7,vy:(Math.random()-.5)*7-2,
+    life:25+Math.random()*20,max:45,col,sz:1.5+Math.random()*2.5});
+}
+function spawnFloat(x,y,txt,col){floats.push({x,y,txt,col,life:70,vy:-.9});}
+function updateParts(){
+  parts=parts.filter(p=>p.life>0);
+  parts.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.18;p.life--;});
+  floats=floats.filter(f=>f.life>0);
+  floats.forEach(f=>{f.y+=f.vy;f.life--;});
+}
+
+// ─── SOUND ───────────────────────────────────────────────────────────────────
+let actx=null;
+function initAudio(){if(!actx)actx=new(window.AudioContext||window.webkitAudioContext)();}
+function playSound(type){
+  if(!actx)return;
+  let o=actx.createOscillator(),g=actx.createGain(),now=actx.currentTime;
+  o.connect(g);g.connect(actx.destination);
+  switch(type){
+    case'atk': o.frequency.setValueAtTime(440,now);o.frequency.exponentialRampToValueAtTime(220,now+.1);
+               g.gain.setValueAtTime(.15,now);g.gain.exponentialRampToValueAtTime(.001,now+.1);break;
+    case'mine':o.type='square';o.frequency.setValueAtTime(180,now);o.frequency.exponentialRampToValueAtTime(80,now+.08);
+               g.gain.setValueAtTime(.08,now);g.gain.exponentialRampToValueAtTime(.001,now+.08);break;
+    case'hurt': o.type='sawtooth';o.frequency.setValueAtTime(880,now);o.frequency.exponentialRampToValueAtTime(110,now+.2);
+               g.gain.setValueAtTime(.2,now);g.gain.exponentialRampToValueAtTime(.001,now+.2);break;
+    case'kill': o.frequency.setValueAtTime(660,now);o.frequency.exponentialRampToValueAtTime(1320,now+.15);
+               g.gain.setValueAtTime(.12,now);g.gain.exponentialRampToValueAtTime(.001,now+.15);break;
+    case'jmp':  o.frequency.setValueAtTime(330,now);o.frequency.exponentialRampToValueAtTime(660,now+.1);
+               g.gain.setValueAtTime(.1,now);g.gain.exponentialRampToValueAtTime(.001,now+.1);break;
+  }
+  o.start(now);o.stop(now+.25);
+}
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+let K={left:false,right:false,jmpP:false,jmpH:false,atk:false,mine:false};
+let BS={},BTNS={};
+
+function setupBtns(){
+  let bs=Math.min(W,H)*.13,m=12;
+  let bot=H-m;
+  BTNS={
+    left: {x:m,       y:bot-bs,  w:bs,h:bs,lbl:'◀'},
+    right:{x:m+bs+8,  y:bot-bs,  w:bs,h:bs,lbl:'▶'},
+    jump: {x:m+bs*.5, y:bot-bs*2.1,w:bs,h:bs,lbl:'▲'},
+    atk:  {x:W-m-bs,  y:bot-bs,  w:bs,h:bs,lbl:'⚔',cl:'#FF4444'},
+    mine: {x:W-m-bs*2.15,y:bot-bs,w:bs,h:bs,lbl:'⛏',cl:'#4488FF'},
+  };
+}
+
+function inBtn(b,tx,ty){return tx>=b.x&&tx<=b.x+b.w&&ty>=b.y&&ty<=b.y+b.h;}
+
+cv.addEventListener('touchstart',onTouch,{passive:false});
+cv.addEventListener('touchmove', onTouch,{passive:false});
+cv.addEventListener('touchend',  onTouchEnd,{passive:false});
+
+function onTouch(e){
+  e.preventDefault();
+  initAudio();
+  if(gs==='menu'||gs==='over'){if(e.type==='touchstart')startGame();return;}
+  BS={};
+  for(let t of e.touches){
+    let tx=t.clientX,ty=t.clientY;
+    for(let[k,b] of Object.entries(BTNS))if(inBtn(b,tx,ty))BS[k]=true;
+    // Tap world to set mine target
+    if(e.type==='touchstart'&&ty<H*.72&&tx>W*.25&&!Object.values(BTNS).some(b=>inBtn(b,tx,ty))){
+      let wx=Math.floor((tx+cam.x-cam.sx)/TS),wy=Math.floor((ty+cam.y-cam.sy)/TS);
+      let px=Math.floor((P.x+P.w/2)/TS),py=Math.floor((P.y+P.h/2)/TS);
+      if(Math.abs(wx-px)+Math.abs(wy-py)<=5&&gt(wx,wy)!==T.AIR&&gt(wx,wy)!==T.BEDROCK&&gt(wx,wy)!==T.LAVA)
+        P.mT={tx:wx,ty:wy};
+    }
+  }
+  K.left=!!BS.left;K.right=!!BS.right;K.atk=!!BS.atk;K.mine=!!BS.mine;
+  if(BS.jump&&!K.jmpH){K.jmpP=true;K.jmpH=true;playSound('jmp');}
+  if(!BS.jump)K.jmpH=false;
+}
+function onTouchEnd(e){
+  e.preventDefault();
+  if(e.touches.length===0){BS={};K.left=K.right=K.atk=K.mine=K.jmpH=false;}
+  else onTouch(e);
+}
+
+document.addEventListener('keydown',e=>{
+  initAudio();
+  if(gs==='menu'||gs==='over'){startGame();return;}
+  if(e.key==='ArrowLeft'||e.key==='a')K.left=true;
+  if(e.key==='ArrowRight'||e.key==='d')K.right=true;
+  if((e.key==='ArrowUp'||e.key==='w'||e.key===' ')&&!K.jmpH){K.jmpP=true;K.jmpH=true;}
+  if(e.key==='z'||e.key==='j')K.atk=true;
+  if(e.key==='x'||e.key==='k')K.mine=true;
+  if(e.key==='ArrowUp'||e.key==='ArrowLeft'||e.key==='ArrowRight'||e.key===' ')e.preventDefault();
+});
+document.addEventListener('keyup',e=>{
+  if(e.key==='ArrowLeft'||e.key==='a')K.left=false;
+  if(e.key==='ArrowRight'||e.key==='d')K.right=false;
+  if(e.key==='ArrowUp'||e.key==='w'||e.key===' ')K.jmpH=false;
+  if(e.key==='z'||e.key==='j')K.atk=false;
+  if(e.key==='x'||e.key==='k')K.mine=false;
+});
+
+// ─── RENDER ──────────────────────────────────────────────────────────────────
+function render(){
+  cx.clearRect(0,0,W,H);
+  if(gs==='menu'){renderMenu();return;}
+  if(gs==='over'){renderOver();return;}
+
+  // Sky/void bg
+  let depth=cam.y/(WH*TS);
+  let bg=cx.createLinearGradient(0,0,0,H);
+  if(depth<.05){bg.addColorStop(0,'#0d1b2a');bg.addColorStop(1,'#1a3044');}
+  else if(depth<.3){bg.addColorStop(0,'#0a0f18');bg.addColorStop(1,'#0a0a0a');}
+  else{bg.addColorStop(0,'#050508');bg.addColorStop(1,'#030305');}
+  cx.fillStyle=bg;cx.fillRect(0,0,W,H);
+
+  cx.save();cx.translate(-cam.x+cam.sx,-cam.y+cam.sy);
+  renderTiles();
+  renderParts();
+  renderEnemies();
+  renderPlayer();
+  renderFloats();
+  cx.restore();
+
+  renderDarkness();
+  renderHUD();
+  renderBtns();
+}
+
+function renderTiles(){
+  let x0=Math.max(0,Math.floor(cam.x/TS)-1),x1=Math.min(WW,Math.ceil((cam.x+W)/TS)+1);
+  let y0=Math.max(0,Math.floor(cam.y/TS)-1),y1=Math.min(WH,Math.ceil((cam.y+H)/TS)+1);
+  for(let y=y0;y<y1;y++){
+    for(let x=x0;x<x1;x++){
+      let t=gt(x,y);
+      if(t===T.AIR)continue;
+      let cols=TCOLOR[t];
+      if(!cols)continue;
+      let v=wVar[y][x];
+      cx.fillStyle=cols[v];
+      cx.fillRect(x*TS,y*TS,TS,TS);
+      // subtle grid
+      cx.fillStyle='rgba(0,0,0,.25)';
+      cx.fillRect(x*TS,y*TS,TS,1);
+      cx.fillRect(x*TS,y*TS,1,TS);
+      // Lava glow
+      if(t===T.LAVA){
+        let flicker=.4+Math.sin(gt2*.1+x+y)*.2;
+        cx.fillStyle=`rgba(255,100,0,${flicker*.3})`;
+        cx.fillRect(x*TS,y*TS,TS,TS);
+      }
+      // Mine damage crack overlay
+      let key=`${x},${y}`;
+      if(tileHP[key]!==undefined){
+        let dmg=1-tileHP[key]/(THP[t]||3);
+        cx.fillStyle=`rgba(0,0,0,${dmg*.8})`;
+        cx.fillRect(x*TS,y*TS,TS,TS);
+        cx.strokeStyle='rgba(0,0,0,.9)';cx.lineWidth=1;
+        if(dmg>.3){cx.beginPath();cx.moveTo(x*TS+TS*.2,y*TS+TS*.2);cx.lineTo(x*TS+TS*.6,y*TS+TS*.8);cx.stroke();}
+        if(dmg>.65){cx.beginPath();cx.moveTo(x*TS+TS*.7,y*TS+TS*.1);cx.lineTo(x*TS+TS*.2,y*TS+TS*.9);cx.stroke();}
+      }
+    }
+  }
+}
+
+function renderPlayer(){
+  let p=P;
+  let al=p.inv>0?(Math.floor(p.inv/4)%2===0?.25:1):1;
+  cx.globalAlpha=al;
+
+  // Legs animation
+  let legSwing=p.vx!==0&&p.onGround?Math.sin(gt2*.3)*4:0;
+  cx.fillStyle=p.dFlash>0?'#FF4444':'#2244AA';
+  cx.fillRect(p.x,p.y+p.h*.5,p.w*.4,p.h*.5); // left leg
+  cx.fillRect(p.x+p.w*.5,p.y+p.h*.5,p.w*.4,p.h*.5); // right leg
+
+  // Body
+  cx.fillStyle=p.dFlash>0?'#FF6666':'#3366CC';
+  cx.fillRect(p.x+p.w*.1,p.y+p.h*.28,p.w*.8,p.h*.28);
+
+  // Head
+  cx.fillStyle=p.dFlash>0?'#FFAAAA':'#FFCC88';
+  cx.fillRect(p.x+p.w*.12,p.y,p.w*.76,p.h*.32);
+
+  // Eyes
+  cx.fillStyle='#111';
+  let ex=p.face===1?p.w*.55:p.w*.2;
+  cx.fillRect(p.x+ex,p.y+p.h*.1,p.w*.15,p.h*.12);
+
+  // Hair
+  cx.fillStyle='#331100';
+  cx.fillRect(p.x+p.w*.12,p.y,p.w*.76,p.h*.06);
+
+  // Weapon
+  if(p.atk){
+    let wc=['','#8B4513','#C0C0C0','#FFD700','#00FFFF'][p.swdLv];
+    let ang=p.face===1?.4:Math.PI-.4;
+    cx.save();
+    cx.translate(p.x+p.w/2,p.y+p.h*.45);
+    cx.rotate(ang+(p.atkT/14)*(p.face===1?-.8:.8));
+    cx.fillStyle=wc;
+    cx.fillRect(p.face===1?0:-TS*2.2,-3,TS*2.2,6);
+    cx.fillStyle='#886633';
+    cx.fillRect(p.face===1?0:-8,-8,8,16);
+    cx.restore();
+  }
+  if(K.mine&&p.mT){
+    let pc=['','#8B4513','#C0C0C0','#FFD700','#00FFFF'][p.pickLv];
+    cx.fillStyle=pc;
+    let px2=p.face===1?p.x+p.w-2:p.x-TS*1.3;
+    cx.fillRect(px2,p.y+p.h*.25,TS*1.3,p.h*.1);
+    cx.fillRect(p.face===1?px2+TS*1.2:px2,p.y+p.h*.1,TS*.25,TS*.35);
+  }
+
+  cx.globalAlpha=1;
+
+  // Mine target highlight
+  if(p.mT){
+    let{tx,ty}=p.mT;
+    let key=`${tx},${ty}`;
+    let hp=tileHP[key];
+    let maxHp=THP[gt(tx,ty)]||3;
+    cx.strokeStyle='rgba(255,255,255,.8)';cx.lineWidth=2;
+    cx.strokeRect(tx*TS+1,ty*TS+1,TS-2,TS-2);
+    if(hp!==undefined){
+      cx.fillStyle='rgba(255,255,0,.5)';
+      cx.fillRect(tx*TS+1,ty*TS+TS-5,((TS-2)*(1-hp/maxHp)),4);
+    }
+  }
+}
+
+function renderEnemies(){
+  enemies.forEach(e=>{
+    let col=e.flash>0?'#FFFFFF':e.col;
+    cx.globalAlpha=.95;
+    cx.fillStyle=col;
+    cx.fillRect(e.x,e.y,e.w,e.h);
+
+    // Eye(s)
+    cx.fillStyle='#000';
+    if(e.type==='slime'){
+      cx.fillRect(e.x+e.w*.25,e.y+e.h*.3,e.w*.15,e.h*.15);
+      cx.fillRect(e.x+e.w*.6, e.y+e.h*.3,e.w*.15,e.h*.15);
+    } else if(e.type==='boss'){
+      cx.fillStyle='#FFFF00';
+      cx.fillRect(e.x+e.w*.2,e.y+e.h*.25,e.w*.2,e.h*.2);
+      cx.fillRect(e.x+e.w*.6,e.y+e.h*.25,e.w*.2,e.h*.2);
+    }
+
+    // HP bar
+    if(e.hp<e.maxHp){
+      let bw=e.w,bh=5;
+      cx.fillStyle='#440000';cx.fillRect(e.x,e.y-8,bw,bh);
+      cx.fillStyle=e.hp>e.maxHp/2?'#00CC00':'#FFAA00';
+      cx.fillRect(e.x,e.y-8,bw*(e.hp/e.maxHp),bh);
+    }
+
+    // Boss special effects
+    if(e.type==='boss'){
+      let glow=Math.sin(gt2*.05)*.3+.3;
+      cx.fillStyle=`rgba(255,0,0,${glow*.2})`;
+      cx.fillRect(e.x-4,e.y-4,e.w+8,e.h+8);
+    }
+    cx.globalAlpha=1;
+  });
+}
+
+function renderParts(){
+  parts.forEach(p=>{
+    cx.globalAlpha=p.life/p.max;
+    cx.fillStyle=p.col;
+    cx.fillRect(p.x-p.sz/2,p.y-p.sz/2,p.sz,p.sz);
+  });
+  cx.globalAlpha=1;
+}
+function renderFloats(){
+  floats.forEach(f=>{
+    cx.globalAlpha=Math.min(1,f.life/30);
+    cx.fillStyle=f.col;
+    cx.font='bold 13px monospace';cx.textAlign='center';
+    cx.fillText(f.txt,f.x,f.y);
+  });
+  cx.globalAlpha=1;cx.textAlign='left';
+}
+
+function renderDarkness(){
+  let depth=P.y/(WH*TS);
+  if(depth<.05)return; // no darkness near surface
+  let alpha=Math.min(.85,depth*2);
+
+  // Dark overlay with radial light around player
+  let px=P.x+P.w/2-cam.x+cam.sx,py=P.y+P.h/2-cam.y+cam.sy;
+  let lightR=Math.max(60,W*.28-depth*W*.15); // shrinks as you go deeper
+
+  cx.save();
+  cx.fillStyle=`rgba(0,0,0,${alpha})`;
+  cx.fillRect(0,0,W,H);
+
+  // Punch out the light circle using destination-out
+  let tmpCv=document.createElement('canvas');tmpCv.width=W;tmpCv.height=H;
+  let tc=tmpCv.getContext('2d');
+  tc.fillStyle=`rgba(0,0,0,${alpha})`;
+  tc.fillRect(0,0,W,H);
+  let grad=tc.createRadialGradient(px,py,0,px,py,lightR);
+  grad.addColorStop(0,'rgba(0,0,0,1)');
+  grad.addColorStop(.5,'rgba(0,0,0,.6)');
+  grad.addColorStop(1,'rgba(0,0,0,0)');
+  tc.globalCompositeOperation='destination-out';
+  tc.fillStyle=grad;tc.beginPath();tc.arc(px,py,lightR,0,Math.PI*2);tc.fill();
+
+  cx.restore();
+  cx.drawImage(tmpCv,0,0);
+}
+
+function renderHUD(){
+  let top=8,lh=18;
+  // HP
+  cx.fillStyle='rgba(0,0,0,.65)';cx.fillRect(8,top,162,20);
+  cx.fillStyle='#880000';cx.fillRect(10,top+2,158,16);
+  let hpW=158*(P.hp/P.maxHp);
+  cx.fillStyle=P.hp>50?'#00DD00':P.hp>25?'#DDAA00':'#FF2222';
+  cx.fillRect(10,top+2,hpW,16);
+  cx.fillStyle='#FFF';cx.font='bold 11px monospace';
+  cx.fillText(`❤ ${P.hp} / ${P.maxHp}`,13,top+14);
+
+  top+=24;
+  cx.fillStyle='rgba(0,0,0,.6)';cx.fillRect(8,top,200,58);
+  cx.fillStyle='#FFD700';cx.font='12px monospace';
+  cx.fillText(`Profundidad: ${P.depth}m`,12,top+14);
+  cx.fillStyle='#C0C0C0';
+  cx.fillText(`Fe:${P.iron}  Au:${P.gold}  Dia:${P.diamond}`,12,top+28);
+  let pNames=['','Madera','Hierro','Oro','Diamante'];
+  cx.fillStyle='#AAF';
+  cx.fillText(`⛏${pNames[P.pickLv]}  ⚔${pNames[P.swdLv]}`,12,top+44);
+
+  // Enemy count
+  if(enemies.length){
+    cx.fillStyle='rgba(200,0,0,.8)';
+    cx.font='bold 12px monospace';
+    cx.textAlign='right';
+    cx.fillText(`👾 x${enemies.length}`,W-10,24);
+    cx.textAlign='left';
+  }
+
+  // Controls hint (first 5s)
+  if(gt2<300){
+    cx.fillStyle='rgba(255,255,255,.7)';cx.font='11px monospace';cx.textAlign='center';
+    cx.fillText('◀▶ mover  ▲ saltar x2  ⚔ atacar  Toca bloque+⛏ minar',W/2,H*.88);
+    cx.textAlign='left';
+  }
+}
+
+function renderBtns(){
+  for(let[k,b] of Object.entries(BTNS)){
+    let active=!!BS[k];
+    cx.fillStyle=active?'rgba(255,255,255,.38)':'rgba(255,255,255,.12)';
+    rrect(b.x,b.y,b.w,b.h,12);cx.fill();
+    cx.strokeStyle=active?'rgba(255,255,255,.7)':'rgba(255,255,255,.25)';
+    cx.lineWidth=2;rrect(b.x,b.y,b.w,b.h,12);cx.stroke();
+    cx.fillStyle=active?'#FFF':'rgba(255,255,255,.65)';
+    cx.font=`bold ${b.h*.45}px sans-serif`;
+    cx.textAlign='center';
+    cx.fillText(b.lbl,b.x+b.w/2,b.y+b.h*.65);
+    // label
+    if(k==='atk'){cx.font=`${b.h*.2}px monospace`;cx.fillStyle='rgba(255,255,255,.5)';cx.fillText('ATK',b.x+b.w/2,b.y+b.h*.9);}
+    if(k==='mine'){cx.font=`${b.h*.2}px monospace`;cx.fillStyle='rgba(255,255,255,.5)';cx.fillText('MINA',b.x+b.w/2,b.y+b.h*.9);}
+  }
+  cx.textAlign='left';
+}
+
+function renderMenu(){
+  cx.fillStyle='#080818';cx.fillRect(0,0,W,H);
+  // Stars
+  for(let i=0;i<60;i++){
+    let sx=(i*197+10)%W,sy=(i*233+5)%H;
+    let twinkle=.4+.6*Math.sin(gt2*.04+i);
+    cx.fillStyle=`rgba(255,255,255,${twinkle})`;
+    cx.fillRect(sx,sy,(i%3)+1,(i%3)+1);
+  }
+  // Animated tiles row at bottom
+  cx.fillStyle='#555';cx.fillRect(0,H-35,W,35);
+  cx.fillStyle='#6B4F12';cx.fillRect(0,H-35,W,8);
+
+  cx.textAlign='center';
+  // Title glow
+  cx.shadowColor='#FFD700';cx.shadowBlur=20;
+  cx.fillStyle='#FFD700';cx.font=`bold ${Math.min(W*.14,64)}px monospace`;
+  cx.fillText('ABISMO',W/2,H*.22);
+  cx.shadowBlur=0;
+  cx.fillStyle='#00DDDD';cx.font=`${Math.min(W*.05,22)}px monospace`;
+  cx.fillText('Cave Survival',W/2,H*.3);
+
+  cx.fillStyle='#BBBBBB';cx.font=`${Math.min(W*.038,17)}px monospace`;
+  let lines=[
+    '⛏  Mina bloques tocándolos + botón MINA',
+    '⚔  Usa ⚔ para golpear enemigos',
+    '▲  Doble salto para habilidad',
+    '💎  Encuentra minerales para mejorar equipo',
+    '☠  ¡Llega al fondo y derrota al jefe!',
+  ];
+  lines.forEach((l,i)=>cx.fillText(l,W/2,H*.44+i*H*.065));
+
+  let pulse=.75+Math.sin(Date.now()*.004)*.25;
+  cx.shadowColor='#FFD700';cx.shadowBlur=15*pulse;
+  cx.fillStyle=`rgba(255,215,0,${pulse})`;
+  cx.font=`bold ${Math.min(W*.065,30)}px monospace`;
+  cx.fillText('▶  TOCA PARA JUGAR  ◀',W/2,H*.87);
+  cx.shadowBlur=0;
+
+  cx.fillStyle='#555';cx.font=`${Math.min(W*.028,13)}px monospace`;
+  cx.fillText('PC: flechas + Z atacar + X minar',W/2,H*.94);
+  cx.textAlign='left';
+}
+
+function renderOver(){
+  cx.fillStyle='rgba(0,0,0,.88)';cx.fillRect(0,0,W,H);
+  cx.textAlign='center';
+
+  cx.shadowColor='#FF0000';cx.shadowBlur=20;
+  cx.fillStyle='#FF3333';cx.font=`bold ${Math.min(W*.12,56)}px monospace`;
+  cx.fillText('¡MORISTE!',W/2,H*.25);
+  cx.shadowBlur=0;
+
+  cx.fillStyle='#FFD700';cx.font=`${Math.min(W*.065,30)}px monospace`;
+  cx.fillText(`Puntaje: ${P.score}`,W/2,H*.38);
+  cx.fillStyle='#AAAAAA';cx.font=`${Math.min(W*.045,20)}px monospace`;
+  cx.fillText(`Profundidad: ${P.depth}m`,W/2,H*.47);
+  cx.fillText(`Fe:${P.iron}  Au:${P.gold}  Diamantes:${P.diamond}`,W/2,H*.55);
+  cx.fillStyle='#888';cx.font=`${Math.min(W*.035,15)}px monospace`;
+
+  let rank=P.depth>120?'¡LEYENDA!':P.depth>80?'¡Maestro Minero!':P.depth>50?'Explorador':P.depth>25?'Novato':'Pardillo';
+  cx.fillStyle='#00FFAA';cx.font=`bold ${Math.min(W*.05,22)}px monospace`;
+  cx.fillText(rank,W/2,H*.64);
+
+  let pulse=.75+Math.sin(Date.now()*.004)*.25;
+  cx.shadowColor='#FFD700';cx.shadowBlur=10;
+  cx.fillStyle=`rgba(255,215,0,${pulse})`;
+  cx.font=`bold ${Math.min(W*.06,26)}px monospace`;
+  cx.fillText('TOCA PARA REINICIAR',W/2,H*.8);
+  cx.shadowBlur=0;cx.textAlign='left';
+}
+
+function rrect(x,y,w,h,r){
+  cx.beginPath();cx.moveTo(x+r,y);cx.lineTo(x+w-r,y);
+  cx.arcTo(x+w,y,x+w,y+r,r);cx.lineTo(x+w,y+h-r);
+  cx.arcTo(x+w,y+h,x+w-r,y+h,r);cx.lineTo(x+r,y+h);
+  cx.arcTo(x,y+h,x,y+h-r,r);cx.lineTo(x,y+r);
+  cx.arcTo(x,y,x+r,y,r);cx.closePath();
+}
+
+function overlap(x1,y1,w1,h1,x2,y2,w2,h2){
+  return x1<x2+w2&&x1+w1>x2&&y1<y2+h2&&y1+h1>y2;
+}
+
+// ─── GAME LOOP ────────────────────────────────────────────────────────────────
+let gs='menu',gt2=0;
+
+function startGame(){
+  gs='play';gt2=0;
+  spawnT=120;bossDone=false;
+  tileHP={};parts=[];floats=[];enemies=[];
+  genWorld();initPlayer();
+  cam.x=P.x-W/2;cam.y=P.y-H/2;
+  setupBtns();
+}
+
+function loop(){
+  gt2++;
+  if(gs==='play'){
+    updatePlayer();
+    updateEnemies();
+    updateParts();
+    updateCam(P);
+  }
+  render();
+  requestAnimationFrame(loop);
+}
+
+resize();
+loop();
+</script>
+</body>
+</html>
